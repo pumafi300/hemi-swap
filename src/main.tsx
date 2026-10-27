@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Analytics } from '@vercel/analytics/react'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { WagmiProvider } from 'wagmi'
@@ -30,6 +31,7 @@ createRoot(root).render(
       <QueryClientProvider client={queryClient}>
         <SwapProvider>
           <App />
+          <Analytics />
         </SwapProvider>
       </QueryClientProvider>
     </WagmiProvider>
