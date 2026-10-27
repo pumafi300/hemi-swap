@@ -15,6 +15,7 @@ import '@fontsource/space-grotesk/latin-700.css'
 import './styles/base.css'
 import './styles/v3.css'
 import './styles/extras.css'
+import './styles/pools.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useConnect, useConnectors, useDisconnect } from 'wagmi'
 import { hemi } from '../chain'
 import { shortAddress } from '../lib/address'
@@ -9,7 +9,16 @@ import { useSwap } from '../state/SwapProvider'
 import { HemiMark } from './hemi-mark'
 import { IconCheck, IconClose, IconExternal, IconInfo, IconWallet, IconX, IconChevron } from './icons'
 
-export function Header() {
+function followAppLink(event: ReactMouseEvent<HTMLAnchorElement>, href: string) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+  event.preventDefault()
+  const next = new URL(href, window.location.origin)
+  if (`${window.location.pathname}${window.location.search}` === `${next.pathname}${next.search}`) return
+  window.history.pushState(null, '', href)
+  window.dispatchEvent(new PopStateEvent('popstate'))
+}
+
+export function Header({ page }: { page: 'swap' | 'pools' }) {
   const swap = useSwap()
   const { mutate: disconnect } = useDisconnect()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -27,13 +36,31 @@ export function Header() {
     swap.nativeBalance == null ? null : `${formatUnitsFixed(swap.nativeBalance, 18, 3)} ETH`
 
   return (
-    <header className="header">
-      <a className="brand" href="/" aria-label="HemiSwap home">
+    <header className="header header--nav">
+      <a className="brand" href="/" aria-label="HemiSwap home" onClick={(event) => followAppLink(event, '/')}>
         <span className="brand__word">
           Hemi<span className="brand__swap">Swap</span>
         </span>
         <span className="brand__tag">Beta</span>
       </a>
+      <nav className="navtabs" aria-label="Primary">
+        <a
+          className={page === 'swap' ? 'navtabs__tab is-active' : 'navtabs__tab'}
+          href="/"
+          aria-current={page === 'swap' ? 'page' : undefined}
+          onClick={(event) => followAppLink(event, '/')}
+        >
+          Swap
+        </a>
+        <a
+          className={page === 'pools' ? 'navtabs__tab is-active' : 'navtabs__tab'}
+          href="/pools"
+          aria-current={page === 'pools' ? 'page' : undefined}
+          onClick={(event) => followAppLink(event, '/pools')}
+        >
+          Pools
+        </a>
+      </nav>
       <div className="header__right">
         <button
           className={swap.wrongNetwork ? 'chip network-pill is-wrong' : 'chip network-pill'}

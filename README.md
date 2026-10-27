@@ -28,9 +28,25 @@ Copy `.env.example` to `.env.local` if you set it. Do not commit `.env` files.
 
 Import the GitHub repo. The included `vercel.json` selects the Vite framework, builds with `npm run build`, and publishes `dist`. The SPA rewrite sends every non-API path to `index.html`.
 
-`api/quote.ts` and `api/prices.ts` are Node functions. Each exports `GET(request)` and returns JSON for every outcome, including a Nordstern outage, a plain-text rate limit, or a bad query. They forward only chain `43111` and always send a `Referer` (the browser `Origin` or `Referer` when it is an http(s) URL, otherwise `https://hemiswap.xyz`).
+`api/quote.ts`, `api/prices.ts`, and `api/pools.ts` are Node functions. Quote and price exports return JSON for every outcome, including a Nordstern outage, a plain-text rate limit, or a bad query. They forward only chain `43111` and always send a `Referer` (the browser `Origin` or `Referer` when it is an http(s) URL, otherwise `https://hemiswap.xyz`).
 
-`npm run dev` and `npm run preview` do not execute those files. Vite proxies `/api/quote` and `/api/prices` straight to Nordstern. The functions are what production runs.
+`npm run dev` and `npm run preview` do not execute the quote or price files. Vite proxies `/api/quote` and `/api/prices` straight to Nordstern. `npm run dev` does run `/api/pools` in-process, because that route aggregates several upstreams rather than proxying one of them. The functions are what production runs.
+
+## Pools
+
+`/pools` lists the largest Hemi liquidity pools and links out to the DEX that holds each one. Swap stays at `/`. Refreshing `/pools` or opening a deep link such as `/pools?sort=dex&pool=1` serves `index.html` (see the rewrites in `vercel.json`) and the app reads the path and query. `/api/pools` is a function, so those rewrites do not swallow it. HemiSwap does not take deposits. The page reads `GET /api/pools`, which is cached for about five minutes (`s-maxage=300, stale-while-revalidate=600`).
+
+| Number | Source |
+| --- | --- |
+| Pool list | GeckoTerminal `/networks/hemi/pools` pages, plus a curated address set so a pool that Gecko reports at $0 is still refreshed. The table is the top 20 by resolved TVL across BrownFi, SushiSwap, iZiSwap, and Oku. |
+| TVL | GeckoTerminal `reserve_in_usd` from one `/pools/multi/<addresses>` call. `$0` is treated as missing. Fallback order: the single-pool endpoint, on-chain token balances priced with GeckoTerminal's token prices (stables fall back to $1), DefiLlama yields matched by token addresses and fee, then the last good value. |
+| 24h volume | GeckoTerminal `volume_usd.h24` for every DEX, including BrownFi. A real `$0` stays `$0` (iZiSwap hemiBTC/WETH). BrownFi's own volume is not used. |
+| Fee | On-chain `fee()` via `https://rpc.hemi.network/rpc` with `User-Agent: hemiswap-pools/1.0` (the default Python agent is rejected with 403). For BrownFi this is the current dynamic fee. `globalState()`'s fee word is the 0.05% base fee and is not used. Set server env `GRAPH_API_KEY` to prefer BrownFi subgraph `overrideFee / 10000` from `D1UwhrB45geUZTNQ2QwrXwGEhk69iBESApJJzz378ZeS`. |
+| Fee APR | `24h volume × fee% ÷ TVL × 365`, rounded to 2 decimals. Missing volume, fee, or TVL is shown as `—`, not zero. |
+| Rewards APR | Merkl `https://api.merkl.xyz/v4/opportunities?chainId=43111&status=LIVE`, summed by pool address. No campaign means 0%. If Merkl fails, the cell says rewards pending. |
+| Total APY | Fee APR + rewards APR. No compounding. Impermanent loss is excluded. |
+
+The footnote shows the snapshot time in US Eastern. If a refresh fails, the route serves the last good payload instead of an empty crash.
 
 The first deploy crashed both routes with `FUNCTION_INVOCATION_FAILED` before the handler ran. `package.json` is `"type": "module"`, so Vercel loads the compiled function with Node's native ESM resolver. The handlers imported `../src/lib/address` with no file extension, and that module also imports `viem`. Node threw `ERR_MODULE_NOT_FOUND` while evaluating the module. The handlers now import only extensioned local files (`./nordstern.js`, `../src/lib/slippage.js`) and do not import `viem`.
 
