@@ -21,6 +21,8 @@ Injected wallets (MetaMask, Rabby, and other EIP-6963 wallets) work with no conf
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `VITE_WALLETCONNECT_PROJECT_ID` | No | WalletConnect Cloud project id. Vite inlines it at build time. Leave it unset and the connect dialog only lists injected wallets. |
+| `SWAP_LOG_WEBHOOK_URL` | No | Server-only. Apps Script web app URL that appends a verified swap to a Google Sheet. |
+| `SWAP_LOG_SECRET` | No | Server-only. Shared secret sent with each log row. The Apps Script rejects posts when it does not match. |
 
 Copy `.env.example` to `.env.local` if you set it. Do not commit `.env` files.
 
@@ -28,9 +30,36 @@ Copy `.env.example` to `.env.local` if you set it. Do not commit `.env` files.
 
 Import the GitHub repo. The included `vercel.json` selects the Vite framework, builds with `npm run build`, and publishes `dist`. The SPA rewrite sends every non-API path to `index.html`.
 
-`api/quote.ts`, `api/prices.ts`, and `api/pools.ts` are Node functions. Quote and price exports return JSON for every outcome, including a Nordstern outage, a plain-text rate limit, or a bad query. They forward only chain `43111` and always send a `Referer` (the browser `Origin` or `Referer` when it is an http(s) URL, otherwise `https://hemiswap.xyz`).
+`api/quote.ts`, `api/prices.ts`, `api/pools.ts`, and `api/swaps.ts` are Node functions. Quote and price exports return JSON for every outcome, including a Nordstern outage, a plain-text rate limit, or a bad query. They forward only chain `43111` and always send a `Referer` (the browser `Origin` or `Referer` when it is an http(s) URL, otherwise `https://hemiswap.xyz`).
 
-`npm run dev` and `npm run preview` do not execute the quote or price files. Vite proxies `/api/quote` and `/api/prices` straight to Nordstern. `npm run dev` does run `/api/pools` in-process, because that route aggregates several upstreams rather than proxying one of them. The functions are what production runs.
+`npm run dev` and `npm run preview` do not execute the quote, price, or swap-log files. Vite proxies `/api/quote` and `/api/prices` straight to Nordstern. `npm run dev` does run `/api/pools` in-process, because that route aggregates several upstreams rather than proxying one of them. The functions are what production runs.
+
+## Swap log
+
+After a swap receipt succeeds, the app posts `{ hash, chainId: 43111 }` to `POST /api/swaps` and does not wait on it. A network error, a 4xx, or a missing sheet never changes the confirmed-swap screen.
+
+`/api/swaps` accepts that hash only. It loads the transaction and receipt from `https://rpc.hemi.network/rpc` and keeps the row when all of these are true:
+
+- chain id is `43111`
+- `tx.to` is the Nordstern Guard `0xC87De04e2EC1F4282dFF2933A2D58199f688fC3d`
+- the calldata is `IceCreamSwap` (`0x3f0bde25`), which is the call HemiSwap signs
+- the receipt status is success
+- the Guard emitted exactly one `AggregatedTrade`
+
+That event is the swap record: token in, token out, amount in, and the amount the recipient actually received. Native ETH is the sentinel `0xEeee…eEeE`, not a `Transfer` log. ETH in is `tx.value`. ETH out is the recipient's balance increase, which the Guard measures before it emits the event, so an ERC-20 `Transfer` to the wallet is not required. The wallet column is `tx.from`. The block timestamp is stored as UTC and US Eastern. The USD figure uses Nordstern `/prices/43111` on the sold token when that price exists, otherwise the bought token. A missing price leaves the cell blank. Listed tokens use their known symbols and decimals. Any other token is labeled from `symbol()` and `decimals()`, or by address when those calls fail.
+
+The same hash is posted to the sheet once per warm function instance. The sheet also refuses a hash it already has, which is what holds across cold starts. Each IP is limited to 30 requests a minute. The on-chain check is the real filter: a hash that is not a successful Guard swap is rejected and nothing is written.
+
+If `SWAP_LOG_WEBHOOK_URL` or `SWAP_LOG_SECRET` is unset, or the URL is not https, the function returns `200` with `{ "logged": false }` and does not call the RPC. Set both on the Vercel project (Preview, to try a branch deploy; Production only when you want main to log). They are server env vars. Vite does not inline them.
+
+### Google Sheet
+
+1. Create a spreadsheet. From that sheet open **Extensions > Apps Script** and replace the default file with `scripts/swap-log-apps-script.gs`. The script has to be bound to the sheet.
+2. **Project Settings > Script properties.** Add `SWAP_LOG_SECRET` with a long random string.
+3. **Deploy > New deployment > Web app.** Execute as **Me**. Who has access: **Anyone**. Copy the web app URL (`…/exec`). Anyone is what lets Vercel POST without a Google account. The secret is what rejects everyone else. Opening the URL in a browser should show `{"ok":true,"service":"hemiswap-swap-log"}`.
+4. In the Vercel project, set `SWAP_LOG_WEBHOOK_URL` to that URL and `SWAP_LOG_SECRET` to the same string. Redeploy the preview after saving them so the function picks them up. A later edit of the same deployment keeps the URL. A new deployment changes it.
+
+The columns are Timestamp (ISO and US Eastern), Tx Hash, Explorer Link (`https://explorer.hemi.xyz/tx/<hash>`), Wallet, Token In, Amount In, Token Out, Amount Out, and USD Value.
 
 ## Pools
 
@@ -50,7 +79,7 @@ The footnote shows the snapshot time in US Eastern. If a refresh fails, the rout
 
 The first deploy crashed both routes with `FUNCTION_INVOCATION_FAILED` before the handler ran. `package.json` is `"type": "module"`, so Vercel loads the compiled function with Node's native ESM resolver. The handlers imported `../src/lib/address` with no file extension, and that module also imports `viem`. Node threw `ERR_MODULE_NOT_FOUND` while evaluating the module. The handlers now import only extensioned local files (`./nordstern.js`, `../src/lib/slippage.js`) and do not import `viem`.
 
-Set `VITE_WALLETCONNECT_PROJECT_ID` in the Vercel project only if you want WalletConnect. No other secrets are required. Nordstern does not use an API key.
+Set `VITE_WALLETCONNECT_PROJECT_ID` in the Vercel project only if you want WalletConnect. Nordstern does not use an API key. `SWAP_LOG_WEBHOOK_URL` and `SWAP_LOG_SECRET` are optional and only used by `/api/swaps`. `GRAPH_API_KEY` is optional and only used by `/api/pools`.
 
 ## How a swap works
 
@@ -62,6 +91,7 @@ Set `VITE_WALLETCONNECT_PROJECT_ID` in the Vercel project only if you want Walle
 6. ERC-20s use a plain `approve(Guard, amount)`. The default is the exact sell amount. An optional toggle approves unlimited. There is no Permit2.
 7. Quotes go stale in about 12 seconds. A ring counts that down and refreshes. Immediately before signing, the app quotes again. If the output moves by more than 0.5%, a confirmation shows the new amount instead of swapping silently.
 8. Pending and success states link to `https://explorer.hemi.xyz/tx/<hash>`.
+9. On receipt success the app posts the hash to `/api/swaps` in the background. See [Swap log](#swap-log). That request cannot block or undo the swap.
 
 Native ETH uses the sentinel `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`. Wrapped ETH is `0x4200000000000000000000000000000000000006`.
 
@@ -80,4 +110,4 @@ Default tokens: ETH, WETH, USDC.e (`0xad11…5afA`, 6 decimals), USDT (`0xbB0D�
 
 ## Tests
 
-`npm test` covers amount parsing, slippage clamping, the Guard address check, the material re-quote threshold, gas scaling, route mapping (including the native wrap hop and the ban on venue names), Nordstern error mapping, the swap button state machine, and the `/api/quote` and `/api/prices` handlers (JSON errors, Referer, and upstream failures).
+`npm test` covers amount parsing, slippage clamping, the Guard address check, the material re-quote threshold, gas scaling, route mapping (including the native wrap hop and the ban on venue names), Nordstern error mapping, the swap button state machine, the Guard swap decoder, and the `/api/quote`, `/api/prices`, and `/api/swaps` handlers (JSON errors, Referer, upstream failures, and the swap-log webhook). `HEMI_LIVE=1 npm test` also decodes three real Guard swaps from `https://rpc.hemi.network/rpc`.

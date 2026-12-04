@@ -40,6 +40,7 @@ import {
 } from '../lib/quote'
 import { errorMessage, isUserReject } from '../lib/reject'
 import { clampSlippage, SLIPPAGE_DEFAULT } from '../lib/slippage'
+import { reportConfirmedSwap } from '../lib/swap-log'
 import {
   cleanTokenLabel,
   DEFAULT_TOKENS,
@@ -365,6 +366,7 @@ export function SwapProvider({ children }: { children: ReactNode }) {
       pushToast({ kind: 'success', title: `${pending.symbol ?? 'Token'} approved`, message: 'You can now swap.' })
       return
     }
+    reportConfirmedSwap(pending.hash)
     const paid = receipt.gasUsed * (receipt.effectiveGasPrice ?? 0n)
     setTx((current) =>
       current && current.hash === pending.hash
