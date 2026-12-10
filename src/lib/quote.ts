@@ -128,7 +128,16 @@ function parseSwaps(value: unknown): RouteSwap[] | null {
   return swaps
 }
 
-export function parseQuoteResponse(value: unknown, slippage: number): { ok: true; quote: NormalizedQuote } | { ok: false; error: string } {
+/**
+ * `requester` is the wallet the quote was asked for. Nordstern's aggregator
+ * sometimes returns `tx` as `{data, to, value}` with no `from`. The swap is
+ * sent from that wallet, so a missing or invalid `tx.from` falls back to it.
+ */
+export function parseQuoteResponse(
+  value: unknown,
+  slippage: number,
+  requester = '',
+): { ok: true; quote: NormalizedQuote } | { ok: false; error: string } {
   if (!value || typeof value !== 'object') return { ok: false, error: 'Quote was not a JSON object.' }
   const row = value as Record<string, unknown>
   const src = asString(row.src)
@@ -143,7 +152,9 @@ export function parseQuoteResponse(value: unknown, slippage: number): { ok: true
   if (!row.tx || typeof row.tx !== 'object') return { ok: false, error: 'Quote is missing the transaction.' }
   const tx = row.tx as Record<string, unknown>
   const to = asString(tx.to)
-  const from = asString(tx.from)
+  const reportedFrom = asString(tx.from)
+  const fallbackFrom = requester.trim()
+  const from = isHexAddress(reportedFrom) ? reportedFrom : isHexAddress(fallbackFrom) ? fallbackFrom : ''
   const data = asString(tx.data)
   const txValue = asString(tx.value) || '0'
   if (!isHexAddress(to) || !isHexAddress(from) || !/^0x[0-9a-fA-F]*$/.test(data)) {
@@ -202,7 +213,7 @@ export async function fetchQuote(request: QuoteRequest): Promise<NormalizedQuote
   if (!response.ok || body.json == null) {
     throw new QuoteRequestError(mapQuoteFailure(response.status, body.text))
   }
-  const parsed = parseQuoteResponse(body.json, slippage)
+  const parsed = parseQuoteResponse(body.json, slippage, request.from)
   if (!parsed.ok) {
     throw new QuoteRequestError({ kind: 'unavailable', detail: parsed.error, retryable: true, status: response.status })
   }
