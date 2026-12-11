@@ -1,11 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { formatAmountInput, parseAmount, sanitizeAmountInput } from './amount'
 import { formatEth } from './format'
 import { deriveCta } from './cta'
 import { isGuardAddress, parseTxValue, quoteMovedMaterially, swapTxRejection } from './guard'
 import { scaleApiGas, withGasBuffer } from './gas'
 import { impactLevel, priceImpactPercent } from './impact'
-import { mapQuoteFailure, parseQuoteResponse } from './quote'
+import { fetchQuote, mapQuoteFailure, parseQuoteResponse } from './quote'
 import { allocatePercents, mapSwapsToPaths, poolTagFromFee, type RouteSwap } from './route'
 import { clampSlippage, minOutFromSlippage } from './slippage'
 import { GUARD_ADDRESS, NATIVE_SENTINEL, WETH_ADDRESS } from './constants'
@@ -227,6 +227,93 @@ describe('quote errors and parsing', () => {
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.quote.minToAmount).toBe('9900')
+  })
+
+  it('uses the requesting wallet when the quote transaction omits from', () => {
+    const wallet = '0x7a3F00000000000000000000000000000000c91E'
+    const other = '0x1111111111111111111111111111111111111111'
+    const body = {
+      src: WETH_ADDRESS,
+      dst: '0xad11a8BEb98bbf61dbb1aa0F6d6F2ECD87b35afA',
+      fromAmount: '1000',
+      toAmount: '2000',
+      gasEstimate: '10',
+      swaps: [
+        {
+          amountIn: '1000',
+          amountOut: '2000',
+          route: [
+            {
+              amountIn: '1000',
+              amountOut: '2000',
+              pool: '0x9580D4519C9F27642e21085E763E761a74eF3735',
+              tokenIn: WETH_ADDRESS,
+              tokenOut: '0xad11a8BEb98bbf61dbb1aa0F6d6F2ECD87b35afA',
+            },
+          ],
+        },
+      ],
+      tx: { to: GUARD_ADDRESS, data: '0xabcdef01', value: '0' },
+    }
+
+    const parsed = parseQuoteResponse(body, 0.5, wallet)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.quote.tx).toEqual({ from: wallet, to: GUARD_ADDRESS, data: '0xabcdef01', value: '0' })
+    expect(parsed.quote.toAmount).toBe('2000')
+    expect(parsed.quote.minToAmount).toBe('1990')
+
+    const blank = parseQuoteResponse({ ...body, tx: { ...body.tx, from: '' } }, 0.5, `  ${wallet}  `)
+    expect(blank.ok).toBe(true)
+    if (blank.ok) expect(blank.quote.tx.from).toBe(wallet)
+
+    const invalid = parseQuoteResponse({ ...body, tx: { ...body.tx, from: 'not-an-address' } }, 0.5, wallet)
+    expect(invalid.ok).toBe(true)
+    if (invalid.ok) expect(invalid.quote.tx.from).toBe(wallet)
+
+    expect(parseQuoteResponse(body, 0.5)).toEqual({ ok: false, error: 'Quote transaction is malformed.' })
+    expect(parseQuoteResponse(body, 0.5, 'not-a-wallet')).toEqual({ ok: false, error: 'Quote transaction is malformed.' })
+
+    const kept = parseQuoteResponse({ ...body, tx: { ...body.tx, from: other } }, 0.5, wallet)
+    expect(kept.ok).toBe(true)
+    if (kept.ok) expect(kept.quote.tx.from).toBe(other)
+  })
+
+  it('fetchQuote fills a missing tx.from from the wallet that requested the quote', async () => {
+    const wallet = '0x7a3F00000000000000000000000000000000c91E'
+    const payload = {
+      src: NATIVE_SENTINEL,
+      dst: '0xad11a8BEb98bbf61dbb1aa0F6d6F2ECD87b35afA',
+      fromAmount: '1000000000000000',
+      toAmount: '1450505',
+      minToAmount: '1443253',
+      gasEstimate: '358049',
+      swaps: [],
+      tx: { data: '0xabcdef01', to: GUARD_ADDRESS, value: '1000000000000000' },
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const called = new URL(String(input), 'https://hemiswap.xyz')
+      expect(called.pathname).toBe('/api/quote')
+      expect(called.searchParams.get('from')).toBe(wallet)
+      return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const quote = await fetchQuote({
+        src: NATIVE_SENTINEL,
+        dst: payload.dst,
+        amount: payload.fromAmount,
+        from: wallet,
+        slippage: 0.5,
+      })
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(quote.tx.from).toBe(wallet)
+      expect(quote.tx.to).toBe(GUARD_ADDRESS)
+      expect(quote.toAmount).toBe('1450505')
+      expect(quote.minToAmount).toBe('1443253')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 
